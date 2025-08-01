@@ -1,0 +1,7 @@
+ 
+channels 
+channels-redis 
+openai-whisper 
+torch 
+torchaudio 
+redis

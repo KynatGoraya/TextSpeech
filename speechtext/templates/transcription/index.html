@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Speech to Text with Whisper</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .recording {
+            animation: pulse 1.5s ease-in-out infinite alternate;
+        }
+        
+        @keyframes pulse {
+            from { opacity: 1; }
+            to { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    <div class="container mx-auto px-4 py-8">
+        <div class="max-w-4xl mx-auto">
+            <!-- Header -->
+            <div class="text-center mb-8">
+                <h1 class="text-4xl font-bold text-gray-800 mb-2">Speech to Text</h1>
+                <p class="text-gray-600">Powered by OpenAI Whisper</p>
+            </div>
+
+            <!-- Connection Status -->
+            <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-xl font-semibold text-gray-800">Connection Status</h2>
+                    <span id="connectionStatus" class="px-3 py-1 rounded-full text-sm font-medium bg-red-100 text-red-800">
+                        Disconnected
+                    </span>
+                </div>
+                <p id="statusMessage" class="text-gray-600 mt-2">Connecting to server...</p>
+            </div>
+
+            <!-- Recording Interface -->
+            <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+                <div class="text-center">
+                    <h2 class="text-xl font-semibold text-gray-800 mb-4">Voice Recording</h2>
+                    
+                    <!-- Record Button -->
+                    <button id="recordButton" 
+                            class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 px-8 rounded-full text-lg transition-colors duration-200 disabled:bg-gray-400 disabled:cursor-not-allowed">
+                        🎤 Start Recording
+                    </button>
+                    
+                    <!-- Recording Status -->
+                    <div id="recordingIndicator" class="mt-4 hidden">
+                        <div class="recording inline-flex items-center text-red-600">
+                            <div class="w-3 h-3 bg-red-600 rounded-full mr-2"></div>
+                            <span class="font-medium">Recording... Click to stop</span>
+                        </div>
+                    </div>
+                    
+                    <!-- Processing Status -->
+                    <div id="processingIndicator" class="mt-4 hidden">
+                        <div class="inline-flex items-center text-blue-600">
+                            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span class="font-medium">Processing audio...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Test WebSocket Button -->
+                <div class="text-center mt-4">
+                    <button id="testButton" 
+                            class="bg-green-600 hover:bg-green-700 text-white font-medium py-2 px-4 rounded transition-colors duration-200">
+                        Test Connection
+                    </button>
+                </div>
+            </div>
+
+            <!-- Current Transcription -->
+            <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+                <h2 class="text-xl font-semibold text-gray-800 mb-4">Latest Transcription</h2>
+                <div id="currentTranscription" class="bg-gray-50 rounded-lg p-4 min-h-24">
+                    <p class="text-gray-500 italic">Your transcribed text will appear here...</p>
+                </div>
+            </div>
+
+            <!-- Recent Transcriptions -->
+            <div class="bg-white rounded-lg shadow-md p-6">
+                <h2 class="text-xl font-semibold text-gray-800 mb-4">Recent Transcriptions</h2>
+                <div id="transcriptionHistory" class="space-y-3">
+                    {% for transcription in recent_transcriptions %}
+                    <div class="border-l-4 border-blue-500 pl-4 py-2">
+                        <p class="text-gray-800">{{ transcription.transcribed_text }}</p>
+                        <p class="text-sm text-gray-500 mt-1">{{ transcription.created_at|date:"M d, Y H:i" }}</p>
+                    </div>
+                    {% empty %}
+                    <p class="text-gray-500 italic">No transcriptions yet. Start recording to see your results here!</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    let socket = null;
+    let mediaRecorder = null;
+    let isRecording = false;
+    let recordingInterval = null;
+
+    function initializeWebSocket() {
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProtocol}//${window.location.host}/ws/transcription/`;
+
+        socket = new WebSocket(wsUrl);
+
+        socket.onopen = () => {
+            console.log('WebSocket connected');
+            updateConnectionStatus('connected', 'Connected to server');
+        };
+
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            console.log('Received:', data);
+            handleWebSocketMessage(data);
+        };
+
+        socket.onclose = () => {
+            console.log('WebSocket disconnected');
+            updateConnectionStatus('disconnected', 'Disconnected from server');
+            setTimeout(initializeWebSocket, 3000);
+        };
+
+        socket.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            updateConnectionStatus('error', 'Connection error');
+        };
+    }
+
+    function handleWebSocketMessage(data) {
+        switch (data.type) {
+            case 'connection':
+                updateStatusMessage(data.message);
+                break;
+            case 'transcription':
+                displayTranscription(data.text);
+                addToHistory(data.text, data.timestamp);
+                break;
+            case 'status':
+                updateStatusMessage(data.message);
+                break;
+            case 'error':
+                updateStatusMessage(data.message);
+                alert('Error: ' + data.message);
+                break;
+            case 'test_response':
+                updateStatusMessage(data.message);
+                break;
+        }
+    }
+
+    function updateConnectionStatus(status, message) {
+        const statusElement = document.getElementById('connectionStatus');
+        const messageElement = document.getElementById('statusMessage');
+
+        statusElement.className = 'px-3 py-1 rounded-full text-sm font-medium ';
+        if (status === 'connected') {
+            statusElement.classList.add('bg-green-100', 'text-green-800');
+            statusElement.textContent = 'Connected';
+        } else if (status === 'disconnected') {
+            statusElement.classList.add('bg-red-100', 'text-red-800');
+            statusElement.textContent = 'Disconnected';
+        } else {
+            statusElement.classList.add('bg-yellow-100', 'text-yellow-800');
+            statusElement.textContent = 'Error';
+        }
+
+        messageElement.textContent = message;
+    }
+
+    function updateStatusMessage(message) {
+        document.getElementById('statusMessage').textContent = message;
+    }
+
+    function displayTranscription(text) {
+        const el = document.getElementById('currentTranscription');
+        el.innerHTML = `<p class="text-gray-800 text-lg">${text}</p>`;
+    }
+
+    function addToHistory(text, timestamp) {
+        const historyElement = document.getElementById('transcriptionHistory');
+        const date = new Date(timestamp).toLocaleString();
+        const newItem = document.createElement('div');
+        newItem.className = 'border-l-4 border-blue-500 pl-4 py-2';
+        newItem.innerHTML = `<p class="text-gray-800">${text}</p><p class="text-sm text-gray-500 mt-1">${date}</p>`;
+        historyElement.insertBefore(newItem, historyElement.firstChild);
+    }
+
+    async function startRecording() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+
+            mediaRecorder.ondataavailable = function(event) {
+                if (event.data.size > 0 && socket.readyState === WebSocket.OPEN) {
+                    event.data.arrayBuffer().then(buffer => socket.send(buffer));
+                }
+            };
+
+            mediaRecorder.start(1000); // collect 1 second chunks
+            isRecording = true;
+            updateRecordingUI(true);
+            updateStatusMessage('Recording... Speak now.');
+        } catch (error) {
+            console.error('Mic error:', error);
+            alert('Microphone error. Check permissions.');
+        }
+    }
+
+    function stopRecording() {
+        if (mediaRecorder && isRecording) {
+            mediaRecorder.stop();
+            mediaRecorder.stream.getTracks().forEach(t => t.stop());
+            isRecording = false;
+            updateRecordingUI(false);
+            updateStatusMessage('Stopped recording.');
+        }
+    }
+
+    function updateRecordingUI(recording) {
+        const button = document.getElementById('recordButton');
+        const indicator = document.getElementById('recordingIndicator');
+        if (recording) {
+            button.textContent = '⏹️ Stop Recording';
+            button.className = 'bg-red-600 hover:bg-red-700 text-white font-bold py-4 px-8 rounded-full text-lg transition-colors duration-200';
+            indicator.classList.remove('hidden');
+        } else {
+            button.textContent = '🎤 Start Recording';
+            button.className = 'bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 px-8 rounded-full text-lg transition-colors duration-200';
+            indicator.classList.add('hidden');
+        }
+    }
+
+    document.getElementById('recordButton').addEventListener('click', () => {
+        if (!isRecording) startRecording();
+        else stopRecording();
+    });
+
+    document.getElementById('testButton').addEventListener('click', () => {
+        if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'test', message: 'Testing connection' }));
+        } else {
+            alert('WebSocket not connected.');
+        }
+    });
+
+    document.addEventListener('DOMContentLoaded', initializeWebSocket);
+</script>
+
+</body>
+</html>
